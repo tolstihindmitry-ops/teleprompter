@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Teleprompter - free, runs in your browser</title>
+<meta name="description" content="A free, open-source teleprompter that runs entirely in your browser. No sign-up, no subscription, works offline.">
+<style>
+  :root{
+    --bg:#0F1115;
+    --fg:#F5F2EC;
+    --accent:#D97706;
+    --panel:#1b1f26;
+    --muted:#9aa3af;
+    --border:#626A76;
+    --border-bar:#5C6470;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);
+    font-family:-apple-system,"Segoe UI",Roboto,system-ui,sans-serif;}
+  #stage{position:fixed;inset:0;overflow:hidden;}
+  #prompter{position:absolute;left:0;right:0;top:0;padding:60vh 6vw 60vh;
+    font-size:6vw;line-height:1.5;font-weight:600;white-space:pre-wrap;text-align:center;will-change:transform;}
+  #guide{position:fixed;left:0;right:0;top:38%;height:2px;background:rgba(217,118,6,.55);pointer-events:none;}
+  #bar{position:fixed;left:0;right:0;bottom:0;z-index:10;display:flex;gap:.5rem;flex-wrap:wrap;
+    align-items:center;justify-content:center;padding:.6rem .8rem;background:rgba(12,14,18,.94);
+    border-top:1px solid var(--border-bar);padding-bottom:calc(.6rem + env(safe-area-inset-bottom));}
+  button,.ctl{background:var(--panel);color:var(--fg);border:1px solid var(--border);border-radius:10px;
+    font-size:1rem;padding:.6rem .9rem;min-height:44px;min-width:44px;cursor:pointer;}
+  button:hover{border-color:var(--accent);}
+  button:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline-offset:2px;}
+  #play{background:var(--accent);color:#1a1205;border-color:var(--accent);font-weight:700;min-width:120px;}
+  label{display:flex;align-items:center;gap:.4rem;font-size:.85rem;color:var(--muted);}
+  input[type=range]{accent-color:var(--accent);height:32px;}
+  .hint{position:fixed;top:.6rem;left:50%;transform:translateX(-50%);z-index:10;font-size:.8rem;
+    color:var(--muted);background:rgba(12,14,18,.7);padding:.3rem .6rem;border-radius:8px;text-align:center;}
+  #editWrap{position:fixed;inset:0;z-index:20;background:rgba(12,14,18,.97);display:none;
+    flex-direction:column;padding:1rem;gap:.6rem;}
+  #editWrap.show{display:flex;}
+  #editWrap textarea{flex:1;width:100%;background:#0c0e12;color:var(--fg);border:1px solid var(--border);
+    border-radius:10px;font-size:1.1rem;line-height:1.5;padding:1rem;resize:none;font-family:inherit;}
+  #editWrap .row{display:flex;gap:.5rem;justify-content:flex-end;}
+  .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;}
+</style>
+</head>
+<body>
+<h1 class="visually-hidden">Browser teleprompter</h1>
+
+<div id="stage"><div id="prompter"></div></div>
+<div id="guide" aria-hidden="true"></div>
+<p class="hint">Space - play/pause · arrows - speed · +/- size · M - mirror · R - restart</p>
+
+<div id="bar" role="toolbar" aria-label="Teleprompter controls">
+  <button id="play" aria-pressed="false" aria-label="Play or pause scrolling">▶ Play</button>
+  <button id="restart" aria-label="Scroll back to start">↺ Restart</button>
+  <label>Speed
+    <input id="speed" type="range" min="10" max="160" value="55" step="5" aria-label="Scroll speed">
+  </label>
+  <label>Size
+    <input id="size" type="range" min="3" max="11" value="6" step="0.5" aria-label="Font size">
+  </label>
+  <button id="mirror" aria-pressed="false" aria-label="Mirror mode for a teleprompter glass">Mirror</button>
+  <button id="edit" aria-label="Edit script text">Text</button>
+</div>
+
+<div id="editWrap" role="dialog" aria-label="Edit teleprompter script">
+  <textarea id="editor" aria-label="Teleprompter script" spellcheck="false">Welcome. This is your teleprompter.
+
+Tap "Text" to paste your own script.
+
+Press Space, or tap the screen, to start and stop.
+
+Use the arrow keys or the Speed slider to match your pace.
+
+Look just above your camera lens and speak naturally.
+
+You've got this.</textarea>
+  <div class="row">
+    <button id="editCancel">Cancel</button>
+    <button id="editApply" style="background:var(--accent);color:#1a1205;border-color:var(--accent);font-weight:700">Apply</button>
+  </div>
+</div>
+
+<script>
+(function(){
+  var prompter=document.getElementById('prompter');
+  var stage=document.getElementById('stage');
+  var playBtn=document.getElementById('play');
+  var speed=document.getElementById('speed');
+  var size=document.getElementById('size');
+  var mirrorBtn=document.getElementById('mirror');
+  var editBtn=document.getElementById('edit');
+  var editWrap=document.getElementById('editWrap');
+  var editor=document.getElementById('editor');
+  var editApply=document.getElementById('editApply');
+  var editCancel=document.getElementById('editCancel');
+  var restart=document.getElementById('restart');
+
+  var y=0, playing=false, last=null, mirrored=false;
+
+  function loadText(){ prompter.textContent = editor.value; reset(); }
+  function reset(){ y=0; apply(); }
+  function apply(){ prompter.style.transform='translateY('+(-y)+'px)'+(mirrored?' scaleX(-1)':''); }
+  function setSize(){ prompter.style.fontSize=size.value+'vw'; }
+  function maxY(){ return prompter.scrollHeight; }
+
+  function frame(t){
+    if(!playing){ last=null; return; }
+    if(last==null) last=t;
+    var dt=(t-last)/1000; last=t;
+    y += Number(speed.value)*dt;
+    if(y>maxY()){ setPlay(false); }
+    apply();
+    if(playing) requestAnimationFrame(frame);
+  }
+  function setPlay(on){
+    playing=on;
+    playBtn.textContent = on ? '⏸ Pause' : '▶ Play';
+    playBtn.setAttribute('aria-pressed', on?'true':'false');
+    if(on){ last=null; requestAnimationFrame(frame); }
+  }
+  function togglePlay(){ setPlay(!playing); }
+
+  // editor modal: focus management + trap + Escape
+  function openEditor(){
+    setPlay(false);
+    editWrap.classList.add('show');
+    editWrap.setAttribute('aria-modal','true');
+    editor.focus();
+    document.addEventListener('keydown', trapFocus, true);
+  }
+  function closeEditor(applyChanges){
+    editWrap.classList.remove('show');
+    editWrap.removeAttribute('aria-modal');
+    document.removeEventListener('keydown', trapFocus, true);
+    if(applyChanges){ loadText(); }
+    editBtn.focus();
+  }
+  function trapFocus(e){
+    if(e.key==='Escape'){ e.preventDefault(); closeEditor(false); return; }
+    if(e.key!=='Tab') return;
+    var f=editWrap.querySelectorAll('textarea,button');
+    var first=f[0], lastEl=f[f.length-1];
+    if(e.shiftKey && document.activeElement===first){ e.preventDefault(); lastEl.focus(); }
+    else if(!e.shiftKey && document.activeElement===lastEl){ e.preventDefault(); first.focus(); }
+  }
+
+  playBtn.addEventListener('click', togglePlay);
+  restart.addEventListener('click', function(){ setPlay(false); reset(); });
+  size.addEventListener('input', setSize);
+  mirrorBtn.addEventListener('click', function(){
+    mirrored=!mirrored; mirrorBtn.setAttribute('aria-pressed', mirrored?'true':'false'); apply();
+  });
+  editBtn.addEventListener('click', openEditor);
+  editCancel.addEventListener('click', function(){ closeEditor(false); });
+  editApply.addEventListener('click', function(){ closeEditor(true); });
+
+  stage.addEventListener('click', togglePlay);
+
+  // global hotkeys - skip while modal open or while a control is focused
+  document.addEventListener('keydown', function(e){
+    if(editWrap.classList.contains('show')) return;
+    var tag=e.target.tagName;
+    if(tag==='TEXTAREA'||tag==='INPUT'||tag==='BUTTON') return;
+    if(e.code==='Space'){ e.preventDefault(); togglePlay(); }
+    else if(e.key==='ArrowUp'){ e.preventDefault(); speed.value=Math.min(160,Number(speed.value)+5); }
+    else if(e.key==='ArrowDown'){ e.preventDefault(); speed.value=Math.max(10,Number(speed.value)-5); }
+    else if(e.key==='+'||e.key==='='){ size.value=Math.min(11,Number(size.value)+0.5); setSize(); }
+    else if(e.key==='-'){ size.value=Math.max(3,Number(size.value)-0.5); setSize(); }
+    else if(e.key.toLowerCase()==='m'){ mirrorBtn.click(); }
+    else if(e.key.toLowerCase()==='r'){ setPlay(false); reset(); }
+  });
+
+  setSize(); loadText();
+})();
+</script>
+</body>
+</html>
